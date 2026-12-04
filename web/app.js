@@ -484,7 +484,8 @@ let lastHeartPts = [];
 const EFFECT_NAMES = { rain: "🌧️ Hujan + Petir", heart: "💗 Flying Love", disco: "🪩 Disko + Laser" };
 const lastReported = { rain: -10, heart: -10, disco: -10 };
 // kirim pesan ke terminal; kalau dibuka lewat JALANKAN.bat (tanpa /event) diabaikan saja
-const postEvent = (msg) => fetch("/event", { method: "POST", body: msg }).catch(() => {});
+const IS_LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);  // situs online tidak punya terminal
+const postEvent = (msg) => { if (IS_LOCAL) fetch("/event", { method: "POST", body: msg }).catch(() => {}); };
 
 function buildMask(now) {
   const ts = Math.max(lastTs + 1, Math.round(now * 1000)); lastTs = ts;
