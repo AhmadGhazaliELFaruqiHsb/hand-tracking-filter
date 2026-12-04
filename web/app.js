@@ -7,11 +7,22 @@ import {
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm";
 
 // ------------------------------------------------------------ pengaturan ---
-const DISPLAY_WIDTH = 960;   // lebar kanvas (piksel)
 const FPS = 30;              // efek dihitung 30x per detik (sama seperti versi Python)
-const HOLD_TIME = 0.10;      // efek tetap aktif sebentar setelah gestur hilang
+
+// Mode ringan otomatis untuk HP: kanvas lebih kecil, kamera resolusi rendah,
+// deteksi tidak tiap frame, partikel lebih sedikit. Paksa dengan ?hp=1 atau ?hp=0.
+const HP_PARAM = new URLSearchParams(location.search).get("hp");
+const IS_MOBILE = HP_PARAM ? HP_PARAM === "1"
+  : /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 820);
+const Q = IS_MOBILE
+  ? { maxSide: 640, camW: 640, camH: 480, detectEvery: 2, maskEvery: 3, maxParticles: 160, density: 0.5, rain: 6 }
+  : { maxSide: 960, camW: 1280, camH: 720, detectEvery: 1, maskEvery: 1, maxParticles: 420, density: 1, rain: 12 };
+// efek tetap aktif sebentar setelah gestur hilang (lebih lama di HP supaya tidak kedip-kedip)
+const HOLD_TIME = IS_MOBILE ? 0.45 : 0.25;
 const FIST_GUARD = 0.15;     // makin besar = makin ketat membedakan love jari vs kepalan
-const GESTURE_FRAMES = 3;    // gestur harus terbaca N frame berturut-turut sebelum efek muncul
+// gestur harus terbaca N kali deteksi sebelum efek muncul (salah baca sekejap tidak langsung mereset)
+const GESTURE_FRAMES = IS_MOBILE ? 2 : 3;
 
 const TIPS = [4, 8, 12, 16, 20];
 const PIPS = [2, 6, 10, 14, 18];
@@ -43,11 +54,12 @@ function fingersUp(lm) {
 
 function isThumbDown(lm, up) {
   const size = handSize(lm);
+  // syarat dibuat cukup longgar: di kamera HP titik jempol sering sedikit meleset
   const othersFolded = !up.slice(1).some(Boolean);
-  const pointingDown = lm[4].y > lm[3].y && lm[3].y > lm[2].y;
-  const belowKnuckle = lm[4].y > lm[5].y + 0.35 * size;
-  const vertical = Math.abs(lm[4].y - lm[2].y) > Math.abs(lm[4].x - lm[2].x);
-  const notTouchingIndex = dist(lm[4], lm[8]) > 0.5 * size;
+  const pointingDown = lm[4].y > lm[2].y && lm[4].y > lm[3].y - 0.05 * size;
+  const belowKnuckle = lm[4].y > lm[5].y + 0.25 * size;
+  const vertical = Math.abs(lm[4].y - lm[2].y) > 0.7 * Math.abs(lm[4].x - lm[2].x);
+  const notTouchingIndex = dist(lm[4], lm[8]) > 0.35 * size;
   return othersFolded && pointingDown && belowKnuckle && vertical && notTouchingIndex;
 }
 
@@ -97,7 +109,22 @@ for (let i = 0; i < 48; i++) {
 }
 HEART_PATH.closePath();
 const NEON_PINKS = ["#ff2d95", "#ff4fb4", "#ff75c8", "#ff1f7a", "#ff9ad5", "#ff5ec4"];
-const LOVE_MAX_PARTICLES = 420;
+
+// Glow ringan TANPA ctx.filter (blur sangat lambat di HP): gambar diperkecil 1/8
+// lalu diperbesar lagi. Pembesaran bilinear membuat tepinya lembut seperti blur.
+const glowSmall = makeCanvas();
+function drawGlow(c, src, w, h, alpha = 1) {
+  const sw = Math.max(1, Math.round(w / 8)), sh = Math.max(1, Math.round(h / 8));
+  if (glowSmall.width !== sw || glowSmall.height !== sh) { glowSmall.width = sw; glowSmall.height = sh; }
+  const g = glowSmall.getContext("2d");
+  g.clearRect(0, 0, sw, sh);
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "low";
+  g.drawImage(src, 0, 0, sw, sh);
+  c.save();
+  c.globalCompositeOperation = "lighter"; c.globalAlpha = alpha; c.imageSmoothingEnabled = true;
+  c.drawImage(glowSmall, 0, 0, w, h);
+  c.restore();
+}
 
 function circle(c, x, y, r, color) {
   c.beginPath(); c.arc(x, y, Math.max(1, r), 0, 2 * Math.PI); c.fillStyle = color; c.fill();
@@ -144,9 +171,9 @@ class FlyingLove {
     this.intensity += ((active ? 1 : 0) - this.intensity) * 0.12;
     const I = this.intensity;
 
-    if (active && this.particles.length < LOVE_MAX_PARTICLES) {
-      for (const [cx, cy] of centers) this.spawnFountain(cx, cy, density * power, S);
-      if (ambient) this.spawnAmbient(w, h, 2, S);
+    if (active && this.particles.length < Q.maxParticles) {
+      for (const [cx, cy] of centers) this.spawnFountain(cx, cy, Math.max(1, Math.round(density * power * Q.density)), S);
+      if (ambient) this.spawnAmbient(w, h, IS_MOBILE ? 1 : 2, S);
     }
     if (active && now >= this.nextRing) {
       for (const [cx, cy] of centers) this.rings.push({ x: cx, y: cy, r: 12 * S, life: 1 });
@@ -208,14 +235,8 @@ class FlyingLove {
       for (let i = 0; i < 6; i++) circle(L, cx + rand(-90, 90) * S, cy - rand(0, 220) * S, rand(1, 2.5) * S, "#fff");
     }
 
-    c.save();
-    c.globalCompositeOperation = "lighter";
-    c.filter = `blur(${Math.max(2, Math.round(6 * S))}px)`;
-    c.drawImage(this.layer, 0, 0);          // glow
-    c.filter = "none";
-    c.globalCompositeOperation = "source-over";
+    drawGlow(c, this.layer, w, h, 1);       // glow neon (ringan, tanpa blur)
     c.drawImage(this.layer, 0, 0);          // hati tajam di atas glow
-    c.restore();
   }
 }
 
@@ -252,7 +273,7 @@ class Rain {
     this.intensity += ((active ? 1 : 0) - this.intensity) * 0.12;
     if (active) {
       if (!this.wasActive) this.nextBolt = now + rand(0.3, 0.8);
-      for (let i = 0; i < 12 * power; i++) {
+      for (let i = 0; i < Q.rain * power; i++) {
         this.drops.push([randInt(0, w), -20, rand(18, 32) * S, rand(15, 35) * S]);
       }
       if (now >= this.nextBolt) {
@@ -328,7 +349,7 @@ class Disco {
         const ang = base + (55 * Math.PI / 180) * Math.sin(t * 1.7 + k * 0.9 + ei * 1.3);
         const x1 = ox + Math.cos(ang) * length, y1 = oy + Math.sin(ang) * length;
         c.beginPath(); c.moveTo(ox, oy); c.lineTo(x1, y1);
-        c.shadowColor = color; c.shadowBlur = 14 * S;
+        if (!IS_MOBILE) { c.shadowColor = color; c.shadowBlur = 14 * S; }   // shadowBlur berat di HP
         c.globalAlpha = 0.35; c.strokeStyle = color; c.lineWidth = Math.max(1, 7 * S); c.stroke();
         c.globalAlpha = 1; c.lineWidth = Math.max(1, 2 * S); c.stroke();
       }
@@ -343,22 +364,22 @@ class Disco {
     const I = this.intensity;
     if (I < 0.02) return;
     const t = now;
-    for (const cv of [this.bg, this.layer, this.person, this.frame]) {
+    for (const cv of [this.bg, this.layer, this.person]) {
       if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
     }
-    const f = this.frame.getContext("2d");
-    f.clearRect(0, 0, w, h); f.drawImage(c.canvas, 0, 0);    // simpan frame asli
+    // frame asli = kanvas utama (belum diubah sampai akhir fungsi), jadi tidak perlu disalin dulu
+    const frame = c.canvas;
 
     // latar belakang digelapkan ala klub
     const b = this.bg.getContext("2d");
     b.globalCompositeOperation = "source-over"; b.globalAlpha = 1; b.filter = "none";
-    b.drawImage(this.frame, 0, 0);
+    b.drawImage(frame, 0, 0);
     b.fillStyle = "rgba(0,0,0,0.62)"; b.fillRect(0, 0, w, h);
 
     // sorot lampu + bola cahaya
     const L = this.layer.getContext("2d");
     L.clearRect(0, 0, w, h);
-    const n = 7;
+    const n = IS_MOBILE ? 5 : 7;
     for (let i = 0; i < n; i++) {
       const x0 = (i + 0.5) * w / n;
       const x1 = x0 + Math.tan(Math.sin(t * 2.2 + i * 1.3) * 0.7) * h;
@@ -366,11 +387,11 @@ class Disco {
       L.moveTo(x0 - 8 * S, 0); L.lineTo(x0 + 8 * S, 0); L.lineTo(x1 + 110 * S, h); L.lineTo(x1 - 110 * S, h);
       L.closePath(); L.fillStyle = hueColor(t * 80 + i * 25); L.fill();
     }
-    for (let i = 0; i < 6; i++) circle(L, randInt(0, w - 1), randInt(0, h - 1), randInt(25, 70) * S, hueColor(randInt(0, 179)));
+    for (let i = 0; i < (IS_MOBILE ? 3 : 6); i++) circle(L, randInt(0, w - 1), randInt(0, h - 1), randInt(25, 70) * S, hueColor(randInt(0, 179)));
     b.globalCompositeOperation = "lighter";
-    b.globalAlpha = 0.6; b.drawImage(this.layer, 0, 0);
-    b.filter = `blur(${Math.round(12 * S)}px)`; b.drawImage(this.layer, 0, 0);   // glow
-    b.filter = "none"; b.globalAlpha = 1;
+    b.globalAlpha = IS_MOBILE ? 0.75 : 0.6; b.drawImage(this.layer, 0, 0);
+    b.globalAlpha = 1;
+    if (!IS_MOBILE) drawGlow(b, this.layer, w, h, 0.6);   // glow ringan (di HP dilewati)
 
     // laser (digambar di latar, jadi berada di BELAKANG badan)
     this.drawLasers(b, w, h, t, power, S);
@@ -379,19 +400,19 @@ class Disco {
     // strobo mengikuti ketukan
     if ((t * 3) % 1 < 0.1) { b.fillStyle = "rgba(255,255,255,0.2)"; b.fillRect(0, 0, w, h); }
     // kilauan
-    for (let i = 0; i < 20; i++) circle(b, randInt(0, w - 1), randInt(0, h - 1), randInt(1, 3), "#fff");
+    for (let i = 0; i < (IS_MOBILE ? 8 : 20); i++) circle(b, randInt(0, w - 1), randInt(0, h - 1), randInt(1, 3), "#fff");
 
     // badan di depan, kena cahaya warna-warni
     if (maskCanvas) {
       const p = this.person.getContext("2d");
       p.globalCompositeOperation = "source-over"; p.filter = "none";
       p.clearRect(0, 0, w, h);
-      p.drawImage(this.frame, 0, 0);
+      p.drawImage(frame, 0, 0);
       p.fillStyle = hueColor(t * 60, 0.18); p.fillRect(0, 0, w, h);
+      // masker sudah dari gambar kecil yang diperbesar, jadi tepinya sudah lembut (tanpa blur)
       p.globalCompositeOperation = "destination-in";
-      p.filter = `blur(${Math.max(1, Math.round(2 * S))}px)`;
       p.drawImage(maskCanvas, 0, 0, w, h);
-      p.globalCompositeOperation = "source-over"; p.filter = "none";
+      p.globalCompositeOperation = "source-over";
       b.drawImage(this.person, 0, 0);
     }
 
@@ -441,7 +462,10 @@ async function loadModels() {
   hands = await createTask(HandLandmarker, {
     baseOptions: { modelAssetPath: "models/hand_landmarker.task" },
     runningMode: "VIDEO", numHands: 2,
-    minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+    // di HP syaratnya dilonggarkan: kamera HP lebih gelap/buram, jadi tangan lebih sering "hilang"
+    minHandDetectionConfidence: IS_MOBILE ? 0.35 : 0.5,
+    minHandPresenceConfidence: IS_MOBILE ? 0.35 : 0.5,
+    minTrackingConfidence: IS_MOBILE ? 0.35 : 0.5,
   });
   selfie = await ImageSegmenter.createFromOptions(vision, {
     baseOptions: { modelAssetPath: "models/selfie_segmenter.tflite", delegate: "CPU" },
@@ -453,14 +477,18 @@ async function loadModels() {
 let stream = null;
 async function startCamera(deviceId) {
   if (stream) stream.getTracks().forEach((t) => t.stop());
+  const size = { width: { ideal: Q.camW }, height: { ideal: Q.camH } };
   stream = await navigator.mediaDevices.getUserMedia({
-    video: deviceId ? { deviceId: { exact: deviceId }, width: 1280, height: 720 } : { width: 1280, height: 720 },
+    // tanpa pilihan kamera: pakai kamera depan (selfie), cocok untuk HP
+    video: deviceId ? { deviceId: { exact: deviceId }, ...size } : { facingMode: "user", ...size },
     audio: false,
   });
   video.srcObject = stream;
   await video.play();
-  out.width = DISPLAY_WIDTH;
-  out.height = Math.round(DISPLAY_WIDTH * video.videoHeight / video.videoWidth);
+  // sisi terpanjang kanvas = Q.maxSide (960 di laptop, 640 di HP), rasio ikut kamera
+  const k = Q.maxSide / Math.max(video.videoWidth, video.videoHeight);
+  out.width = Math.round(video.videoWidth * k);
+  out.height = Math.round(video.videoHeight * k);
 
   const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
   const current = stream.getVideoTracks()[0].getSettings().deviceId;
@@ -481,6 +509,36 @@ const power = { rain: 1, heart: 1, disco: 1 };
 const maskCanvas = makeCanvas(), maskSrc = makeCanvas();
 let lastTs = -1, lastStep = 0, fpsCount = 0, fpsTime = 0, lastFps = 0;
 let lastHeartPts = [];
+let frameNo = 0, lastRes = null, lastMask = null;
+
+// ---- kualitas otomatis: kalau fps terus rendah, kualitas diturunkan bertahap ----
+// level 0 = awal (laptop: 960 px, HP: 640 px), tiap level berikutnya lebih ringan
+const LEVELS = [
+  { maxSide: Q.maxSide, detectEvery: Q.detectEvery, maskEvery: Q.maskEvery, maxParticles: Q.maxParticles },
+  { maxSide: 540, detectEvery: 2, maskEvery: 3, maxParticles: 140 },
+  { maxSide: 440, detectEvery: 2, maskEvery: 4, maxParticles: 100 },
+  { maxSide: 360, detectEvery: 3, maskEvery: 5, maxParticles: 70 },
+];
+let level = 0, lowFpsCount = 0, warmup = 3;   // 3 detik pertama diabaikan (model & kamera baru panas)
+function applyLevel(i) {
+  level = i;
+  const L = LEVELS[i];
+  Q.detectEvery = L.detectEvery; Q.maskEvery = L.maskEvery; Q.maxParticles = L.maxParticles;
+  if (video.videoWidth) {
+    const k = Math.min(1, L.maxSide / Math.max(video.videoWidth, video.videoHeight));
+    out.width = Math.round(video.videoWidth * k);
+    out.height = Math.round(video.videoHeight * k);
+  }
+  console.info(`Kualitas otomatis: level ${i} (${out.width}x${out.height})`);
+}
+// dipanggil tiap detik dengan fps terakhir
+function autoQuality(fps) {
+  if (document.hidden) return;
+  if (warmup > 0) { warmup--; return; }
+  if (fps < 20 && level < LEVELS.length - 1) {
+    if (++lowFpsCount >= 2) { applyLevel(level + 1); lowFpsCount = 0; }   // 2 detik berturut lambat
+  } else lowFpsCount = 0;
+}
 const EFFECT_NAMES = { rain: "🌧️ Hujan + Petir", heart: "💗 Flying Love", disco: "🪩 Disko + Laser" };
 const lastReported = { rain: -10, heart: -10, disco: -10 };
 // kirim pesan ke terminal; kalau dibuka lewat JALANKAN.bat (tanpa /event) diabaikan saja
@@ -524,8 +582,14 @@ function step(nowMs) {
   ctx.drawImage(video, 0, 0, w, h);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-  const ts = Math.max(lastTs + 1, Math.round(nowMs)); lastTs = ts;
-  const res = hands.detectForVideo(video, ts);
+  // deteksi tangan tiap Q.detectEvery frame (di HP: selang-seling), di antaranya pakai hasil terakhir
+  frameNo++;
+  const fresh = !lastRes || frameNo % Q.detectEvery === 0;
+  if (fresh) {
+    const ts = Math.max(lastTs + 1, Math.round(nowMs)); lastTs = ts;
+    lastRes = hands.detectForVideo(video, ts);
+  }
+  const res = lastRes;
 
   const counts = { rain: 0, heart: 0, disco: 0 };
   const heartPts = [], handInfo = [];
@@ -556,9 +620,10 @@ function step(nowMs) {
     if (center) heartPts.push([center.x * w, center.y * h]);
   }
 
-  // gestur harus terbaca beberapa frame berturut-turut (cegah efek muncul karena salah baca sekejap)
+  // gestur harus terbaca beberapa kali deteksi sebelum efek muncul.
+  // Salah baca sekejap hanya mengurangi 1 (tidak langsung reset), jadi efek tidak putus-putus.
   for (const k in counts) {
-    streak[k] = counts[k] > 0 ? streak[k] + 1 : 0;
+    if (fresh) streak[k] = counts[k] > 0 ? Math.min(streak[k] + 1, GESTURE_FRAMES + 2) : Math.max(0, streak[k] - 1);
     if (streak[k] < GESTURE_FRAMES) counts[k] = 0;
   }
   if (counts.heart === 0) heartPts.length = 0;
@@ -578,10 +643,14 @@ function step(nowMs) {
   }
 
   // segmentasi badan hanya dihitung saat disko aktif (supaya ringan)
+  // (di HP masker badan tidak dihitung tiap frame, cukup tiap Q.maskEvery frame)
   let mask = null;
   if (now - lastSeen.disco < HOLD_TIME || disco.intensity > 0.05) {
-    try { mask = buildMask(now); } catch (e) { console.warn(e); }
-  }
+    if (!lastMask || frameNo % Q.maskEvery === 0) {
+      try { lastMask = buildMask(now); } catch (e) { console.warn(e); }
+    }
+    mask = lastMask;
+  } else lastMask = null;
 
   // terapkan efek
   rain.updateDraw(ctx, w, h, now - lastSeen.rain < HOLD_TIME, power.rain, now);
@@ -592,18 +661,24 @@ function step(nowMs) {
     +ui.rainCount.value, ui.heartRain.checked, now);
 
   // teks di bagian bawah layar
+  // ukuran teks dihitung dalam piksel LAYAR (bukan piksel kanvas), jadi tetap terbaca di HP
   const detected = handInfo.length ? handInfo.join("  ·  ") : "Tidak ada tangan";
   if (ui.help.checked) {
-    text(ctx, `Terdeteksi: ${detected}`, 10, h - 56 * S, 15 * S, "rgb(0,255,120)");
-    text(ctx, "Jempol bawah=Hujan+Petir | Love=Flying Love | Metal=Disko+Laser", 10, h - 34 * S, 13 * S, "#fff");
-    text(ctx, "F=layar penuh | H=sembunyikan teks | tahan 1/2/3 = tes efek", 10, h - 14 * S, 11 * S, "#ccc");
+    const px = out.width / Math.max(1, out.clientWidth);     // 1 piksel layar = px piksel kanvas
+    const narrow = out.clientWidth < 600;                    // layar sempit (HP potret)
+    text(ctx, `Terdeteksi: ${detected}`, 8 * px, h - (narrow ? 30 : 46) * px, 14 * px, "rgb(0,255,120)");
+    text(ctx, narrow ? "👎 Hujan · 🫰 Love · 🤘 Disko"
+      : "Jempol bawah=Hujan+Petir | Love=Flying Love | Metal=Disko+Laser | F=layar penuh | H=sembunyikan teks",
+      8 * px, h - 12 * px, 12 * px, "#fff");
   }
 
   fpsCount++;
   if (nowMs - fpsTime > 1000) {
     lastFps = fpsCount; fpsCount = 0; fpsTime = nowMs;
+    autoQuality(lastFps);
   }
-  ui.status.textContent = `${lastFps} fps · ${handInfo.length} tangan terdeteksi (${detected}) · mode ${USE_GPU ? "GPU" : "CPU"}`;
+  ui.status.textContent = `${lastFps} fps · ${handInfo.length} tangan (${detected}) · ${IS_MOBILE ? "mode HP" : "mode laptop"}` +
+    ` · kualitas ${LEVELS.length - level}/${LEVELS.length} · ${USE_GPU ? "GPU" : "CPU"}`;
 }
 
 // ------------------------------------------------------------- tombol ---
