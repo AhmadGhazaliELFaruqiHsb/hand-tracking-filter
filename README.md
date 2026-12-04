@@ -2,6 +2,9 @@
 
 Filter kamera berbasis **hand tracking** untuk trend TikTok. Tunjukkan gestur tangan ke webcam, lalu efek muncul di jendela OpenCV secara real-time.
 
+### 👉 Coba langsung di browser: **https://ahmadghazalielfaruqihsb.github.io/hand-tracking-filter/**
+Tanpa install apa pun. Buka di Chrome/Edge (laptop atau HP), klik **▶ Mulai kamera**, lalu izinkan akses kamera.
+
 | Gestur | Efek |
 |---|---|
 | 👎 Jempol ke bawah | 🌧️ Hujan + petir |
@@ -72,15 +75,12 @@ LOVE_FOUNTAIN = 4         # banyaknya hati yang menyembur
 SKELETON_COLOR = (0, 255, 220)   # warna rangka tangan (BGR)
 ```
 
-## 🌐 Versi browser (cadangan)
+## 🌐 Versi browser
 
-Untuk PC yang tidak bisa menjalankan Python versi ini:
+- **Online:** https://ahmadghazalielfaruqihsb.github.io/hand-tracking-filter/. Diperbarui otomatis setiap ada push ke `main` (lihat [`.github/workflows/pages.yml`](.github/workflows/pages.yml)).
+- **Offline/lokal:** `python web/jalankan.py`. Efeknya dibuka di jendela Edge/Chrome, dan gestur yang aktif tampil di terminal.
 
-```bash
-python web/jalankan.py
-```
-
-Perintah ini membuka efek yang sama di jendela Edge/Chrome, memakai MediaPipe Tasks Vision (WebAssembly). Saat pertama kali dibuka butuh internet.
+Versi ini memakai MediaPipe Tasks Vision (WebAssembly). Kamera hanya diproses di browser kamu, tidak ada video yang dikirim ke server.
 
 ## 📖 Cara kerja
 
