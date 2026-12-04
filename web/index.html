@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Effects — versi web</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: #0d0b12; color: #eee;
+    font-family: system-ui, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  }
+  #stage { position: relative; width: min(96vw, 1100px); }
+  canvas { display: block; width: 100%; height: auto; border-radius: 12px; background: #000; }
+  #stage:fullscreen canvas { width: 100vw; height: 100vh; object-fit: contain; border-radius: 0; }
+  video { display: none; }
+  #start {
+    position: absolute; inset: 0; display: flex; flex-direction: column; gap: 14px;
+    align-items: center; justify-content: center; text-align: center; padding: 20px;
+    background: radial-gradient(circle at 50% 40%, #2a1838, #0d0b12 70%); border-radius: 12px;
+  }
+  #start h1 { margin: 0; font-size: 28px; }
+  #start p { margin: 0; opacity: .8; max-width: 520px; line-height: 1.5; }
+  button, select {
+    font: inherit; color: #fff; background: #3a2350; border: 1px solid #6b4590;
+    border-radius: 8px; padding: 8px 14px; cursor: pointer;
+  }
+  button.big { font-size: 18px; padding: 12px 28px; background: #c2448a; border-color: #e46aac; }
+  button:disabled { opacity: .5; cursor: wait; }
+  #bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; font-size: 14px; }
+  #bar label { display: flex; gap: 6px; align-items: center; }
+  #status { font-size: 13px; opacity: .7; min-height: 1em; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="out" width="960" height="720"></canvas>
+    <div id="start">
+      <h1>✋ Hand Effects</h1>
+      <p>👎 Jempol bawah = Hujan + Petir · 🫰 Love = Flying Love · 🤘 Metal = Disko + Laser</p>
+      <button id="go" class="big" disabled>Memuat model…</button>
+      <p id="err" style="color:#ff8a8a"></p>
+    </div>
+  </div>
+
+  <div id="bar">
+    <select id="cam" title="Pilih kamera"></select>
+    <label><input type="checkbox" id="heartRain" checked> Love melayang</label>
+    <label>Semburan love <input type="range" id="rainCount" min="1" max="8" value="4"></label>
+    <label><input type="checkbox" id="skeleton" checked> Garis tangan</label>
+    <label><input type="checkbox" id="help" checked> Teks bantuan</label>
+    <button id="fs">Layar penuh (F)</button>
+  </div>
+  <div id="status"></div>
+
+  <video id="video" playsinline muted></video>
+  <script>
+    // Kalau dibuka dengan klik dua kali (file://), app.js tidak bisa dimuat browser.
+    if (location.protocol === "file:") {
+      document.getElementById("go").textContent = "Salah cara buka";
+      document.getElementById("err").innerHTML =
+        "Halaman ini dibuka langsung sebagai file, jadi browser memblokir model &amp; kamera.<br>" +
+        "Tutup tab ini, lalu klik dua kali <b>JALANKAN.bat</b> di folder yang sama.";
+    }
+  </script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
