@@ -10,15 +10,20 @@ const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm";
 const FPS = 30;              // efek dihitung 30x per detik (sama seperti versi Python)
 
 // Mode ringan otomatis untuk HP: kanvas lebih kecil, kamera resolusi rendah,
-// deteksi tidak tiap frame, partikel lebih sedikit. Paksa dengan ?hp=1 atau ?hp=0.
+// partikel lebih sedikit, disko tanpa siluet badan. Paksa dengan ?hp=1 atau ?hp=0.
+// Deteksi tangan tetap TIAP frame supaya garis tangan menempel pas di tangan.
 const HP_PARAM = new URLSearchParams(location.search).get("hp");
 const IS_MOBILE = HP_PARAM ? HP_PARAM === "1"
   : /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
     (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 820);
 const Q = IS_MOBILE
-  ? { maxSide: 640, camW: 640, camH: 480, detectEvery: 2, maskEvery: 3, maxParticles: 160, density: 0.5, rain: 6 }
+  ? { maxSide: 640, camW: 640, camH: 480, detectEvery: 1, maskEvery: 3, maxParticles: 160, density: 0.5, rain: 6 }
   : { maxSide: 960, camW: 1280, camH: 720, detectEvery: 1, maskEvery: 1, maxParticles: 420, density: 1, rain: 12 };
 // efek tetap aktif sebentar setelah gestur hilang (lebih lama di HP supaya tidak kedip-kedip)
+// siluet badan (laser di BELAKANG badan) butuh model segmentasi yang berat di HP,
+// jadi di HP dimatikan (disko versi ringan). Paksa nyala dengan ?mask=1
+const MASK_PARAM = new URLSearchParams(location.search).get("mask");
+const USE_MASK = MASK_PARAM ? MASK_PARAM === "1" : !IS_MOBILE;
 const HOLD_TIME = IS_MOBILE ? 0.45 : 0.25;
 const FIST_GUARD = 0.15;     // makin besar = makin ketat membedakan love jari vs kepalan
 // gestur harus terbaca N kali deteksi sebelum efek muncul (salah baca sekejap tidak langsung mereset)
@@ -54,13 +59,18 @@ function fingersUp(lm) {
 
 function isThumbDown(lm, up) {
   const size = handSize(lm);
-  // syarat dibuat cukup longgar: di kamera HP titik jempol sering sedikit meleset
-  const othersFolded = !up.slice(1).some(Boolean);
-  const pointingDown = lm[4].y > lm[2].y && lm[4].y > lm[3].y - 0.05 * size;
-  const belowKnuckle = lm[4].y > lm[5].y + 0.25 * size;
-  const vertical = Math.abs(lm[4].y - lm[2].y) > 0.7 * Math.abs(lm[4].x - lm[2].x);
-  const notTouchingIndex = dist(lm[4], lm[8]) > 0.35 * size;
-  return othersFolded && pointingDown && belowKnuckle && vertical && notTouchingIndex;
+  // 4 jari lain menekuk: cukup 3 dari 4 (di kamera HP satu jari sering salah baca)
+  let folded = 0;
+  for (let i = 1; i < 5; i++) {
+    if (!up[i] || dist(lm[TIPS[i]], lm[0]) < 1.1 * dist(lm[PIPS[i]], lm[0])) folded++;
+  }
+  // arah jempol (pangkal → ujung) mengarah ke bawah, boleh miring sampai ±53°
+  const tx = lm[4].x - lm[2].x, ty = lm[4].y - lm[2].y, len = Math.hypot(tx, ty) + 1e-6;
+  const pointingDown = ty > 0.6 * len;
+  const extended = len > 0.45 * size;                       // jempol benar-benar menjulur
+  const belowKnuckle = lm[4].y > lm[5].y + 0.2 * size;
+  const notTouchingIndex = dist(lm[4], lm[8]) > 0.3 * size;
+  return folded >= 3 && pointingDown && extended && belowKnuckle && notTouchingIndex;
 }
 
 // Seberapa jauh titik p "di atas" pangkal telunjuk (lm[5]), searah telapak tangan
@@ -73,8 +83,10 @@ function heightAboveKnuckle(lm, p) {
 
 function isFingerHeart(lm, up) {
   const size = handSize(lm);
-  const close = dist(lm[4], lm[8]) < 0.45 * size;
-  const othersFolded = !(up[2] || up[3] || up[4]);
+  // ujung jempol menyilang di ujung ATAU ruas atas telunjuk (gaya love Korea)
+  const close = Math.min(dist(lm[4], lm[8]), dist(lm[4], lm[7])) < 0.5 * size;
+  // jari tengah/manis/kelingking menekuk; boleh 1 yang salah baca (sering terjadi di kamera HP)
+  const othersFolded = up[2] + up[3] + up[4] <= 1;
   // Bedanya dengan KEPALAN: saat love jari, ujung jempol & telunjuk terangkat di atas
   // pangkal telunjuk. Saat mengepal, ujung telunjuk melengkung masuk ke telapak.
   const raised = heightAboveKnuckle(lm, lm[8]) > FIST_GUARD * size &&
@@ -336,7 +348,7 @@ class Disco {
     this.bg = makeCanvas(); this.layer = makeCanvas(); this.person = makeCanvas(); this.frame = makeCanvas();
   }
 
-  drawLasers(c, w, h, t, power, S) {
+  drawLasers(c, w, h, t, power, S, a = 1) {
     const emitters = [[0, 0], [1, 0], [0.5, 0]];
     if (power >= 2) emitters.push([0.25, 0], [0.75, 0]); // 2 tangan = laser lebih banyak
     const cx = w / 2, cy = h * 0.6, length = 2 * Math.hypot(w, h);
@@ -350,8 +362,63 @@ class Disco {
         const x1 = ox + Math.cos(ang) * length, y1 = oy + Math.sin(ang) * length;
         c.beginPath(); c.moveTo(ox, oy); c.lineTo(x1, y1);
         if (!IS_MOBILE) { c.shadowColor = color; c.shadowBlur = 14 * S; }   // shadowBlur berat di HP
-        c.globalAlpha = 0.35; c.strokeStyle = color; c.lineWidth = Math.max(1, 7 * S); c.stroke();
-        c.globalAlpha = 1; c.lineWidth = Math.max(1, 2 * S); c.stroke();
+        c.globalAlpha = 0.35 * a; c.strokeStyle = color; c.lineWidth = Math.max(1, 7 * S); c.stroke();
+        c.globalAlpha = a; c.lineWidth = Math.max(1, 2 * S); c.stroke();
+      }
+    });
+    c.restore();
+  }
+
+  // Versi RINGAN untuk HP: tanpa siluet badan & tanpa kanvas tambahan ukuran penuh.
+  // Lampu sorot digambar di kanvas setengah ukuran lalu diperbesar, laser langsung di frame.
+  drawLite(c, w, h, power, t, S, I) {
+    const lw = Math.max(1, Math.round(w / 2)), lh = Math.max(1, Math.round(h / 2));
+    if (this.layer.width !== lw || this.layer.height !== lh) { this.layer.width = lw; this.layer.height = lh; }
+    const L = this.layer.getContext("2d");
+    L.clearRect(0, 0, lw, lh);
+    const s = S / 2;
+    // lampu sorot panggung: sinar dari atas yang makin pudar ke bawah (wajah tetap terlihat)
+    const beams = [0.12, 0.36, 0.64, 0.88];
+    beams.forEach((fx, i) => {
+      const x0 = fx * lw;
+      const x1 = x0 + Math.sin(t * 1.6 + i * 1.7) * lw * 0.35;
+      const grad = L.createLinearGradient(0, 0, 0, lh * 0.85);
+      grad.addColorStop(0, hueColor(t * 60 + i * 45, 0.9));
+      grad.addColorStop(1, hueColor(t * 60 + i * 45, 0));
+      L.beginPath();
+      L.moveTo(x0 - 4 * s, 0); L.lineTo(x0 + 4 * s, 0); L.lineTo(x1 + 70 * s, lh); L.lineTo(x1 - 70 * s, lh);
+      L.closePath(); L.fillStyle = grad; L.fill();
+    });
+
+    c.save();
+    c.fillStyle = `rgba(10,0,25,${0.5 * I})`; c.fillRect(0, 0, w, h);        // ruangan gelap keunguan
+    c.globalCompositeOperation = "lighter";
+    c.globalAlpha = 0.55 * I; c.imageSmoothingEnabled = true;
+    c.drawImage(this.layer, 0, 0, w, h);                                     // lampu sorot (lembut)
+    // cahaya warna-warni lembut di bawah, seperti pantulan lantai dansa
+    const fl = c.createLinearGradient(0, h * 0.7, 0, h);
+    fl.addColorStop(0, hueColor(t * 90, 0)); fl.addColorStop(1, hueColor(t * 90, 0.35));
+    c.globalAlpha = I; c.fillStyle = fl; c.fillRect(0, h * 0.7, w, h * 0.3);
+    c.restore();
+    this.drawLasersLite(c, w, h, t, power, S, I);
+    if ((t * 2) % 1 < 0.06) { c.fillStyle = `rgba(255,255,255,${0.12 * I})`; c.fillRect(0, 0, w, h); }  // strobo halus
+  }
+
+  // laser tipis dari 2 sudut atas (versi HP): lebih rapi daripada versi penuh
+  drawLasersLite(c, w, h, t, power, S, a) {
+    const emitters = power >= 2 ? [[0, 0], [1, 0], [0.5, 0]] : [[0, 0], [1, 0]];
+    const length = 2 * Math.hypot(w, h);
+    c.save();
+    c.globalCompositeOperation = "lighter"; c.lineCap = "round";
+    emitters.forEach(([ex, ey], ei) => {
+      const ox = ex * w, oy = ey * h, color = LASER_COLORS[ei % LASER_COLORS.length];
+      const base = Math.atan2(h * 0.75 - oy, w / 2 - ox);
+      for (let k = 0; k < 3; k++) {
+        const ang = base + (40 * Math.PI / 180) * Math.sin(t * 1.3 + k * 1.1 + ei * 1.9);
+        c.beginPath(); c.moveTo(ox, oy); c.lineTo(ox + Math.cos(ang) * length, oy + Math.sin(ang) * length);
+        c.strokeStyle = color;
+        c.globalAlpha = 0.18 * a; c.lineWidth = Math.max(1, 6 * S); c.stroke();   // pendar
+        c.globalAlpha = 0.85 * a; c.lineWidth = Math.max(1, 1.5 * S); c.stroke(); // inti
       }
     });
     c.restore();
@@ -364,6 +431,7 @@ class Disco {
     const I = this.intensity;
     if (I < 0.02) return;
     const t = now;
+    if (!maskCanvas) return this.drawLite(c, w, h, power, t, S, I);
     for (const cv of [this.bg, this.layer, this.person]) {
       if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
     }
@@ -426,10 +494,10 @@ function drawHand(c, lm, w, h) {
   c.strokeStyle = "#fff"; c.lineWidth = 2;
   c.beginPath();
   for (const { start, end } of HandLandmarker.HAND_CONNECTIONS) {
-    c.moveTo(lm[start].x * w, lm[start].y * h); c.lineTo(lm[end].x * w, lm[end].y * h);
+    c.moveTo(lm[start].x, lm[start].y); c.lineTo(lm[end].x, lm[end].y);   // lm sudah dalam piksel
   }
   c.stroke();
-  for (const p of lm) circle(c, p.x * w, p.y * h, 4, "rgb(255,0,0)");
+  for (const p of lm) circle(c, p.x, p.y, 4, "rgb(255,0,0)");
   c.restore();
 }
 
@@ -467,6 +535,7 @@ async function loadModels() {
     minHandPresenceConfidence: IS_MOBILE ? 0.35 : 0.5,
     minTrackingConfidence: IS_MOBILE ? 0.35 : 0.5,
   });
+  if (!USE_MASK) return;   // di HP model badan tidak dimuat sama sekali (hemat memori & waktu buka)
   selfie = await ImageSegmenter.createFromOptions(vision, {
     baseOptions: { modelAssetPath: "models/selfie_segmenter.tflite", delegate: "CPU" },
     runningMode: "VIDEO", outputConfidenceMasks: true, outputCategoryMask: false,
@@ -510,16 +579,21 @@ const maskCanvas = makeCanvas(), maskSrc = makeCanvas();
 let lastTs = -1, lastStep = 0, fpsCount = 0, fpsTime = 0, lastFps = 0;
 let lastHeartPts = [];
 let frameNo = 0, lastRes = null, lastMask = null;
+let prevRes = null, prevResT = 0, lastResT = 0;   // 2 hasil deteksi terakhir (untuk menebak gerak)
 
-// ---- kualitas otomatis: kalau fps terus rendah, kualitas diturunkan bertahap ----
-// level 0 = awal (laptop: 960 px, HP: 640 px), tiap level berikutnya lebih ringan
+// ---- kualitas otomatis: kalau HP keberatan, kualitas diturunkan bertahap ----
+// Yang diukur WAKTU KERJA per frame (bukan fps): kamera depan HP sering memang cuma ~15 fps,
+// itu bukan tanda lag, jadi tidak boleh membuat gambar jadi buram.
+// Bagian terberat adalah deteksi tangan (ukuran gambar hampir tidak berpengaruh), jadi
+// yang diturunkan dulu adalah seberapa sering deteksi; di antaranya posisi tangan DITEBAK
+// dari arah geraknya, jadi garis tangan tetap menempel. Gambar paling kecil 560 px (tidak buram).
 const LEVELS = [
-  { maxSide: Q.maxSide, detectEvery: Q.detectEvery, maskEvery: Q.maskEvery, maxParticles: Q.maxParticles },
-  { maxSide: 540, detectEvery: 2, maskEvery: 3, maxParticles: 140 },
-  { maxSide: 440, detectEvery: 2, maskEvery: 4, maxParticles: 100 },
-  { maxSide: 360, detectEvery: 3, maskEvery: 5, maxParticles: 70 },
+  { maxSide: Q.maxSide, detectEvery: 1, maskEvery: Q.maskEvery, maxParticles: Q.maxParticles },
+  { maxSide: Q.maxSide, detectEvery: 2, maskEvery: 3, maxParticles: 120 },
+  { maxSide: Math.min(Q.maxSide, 560), detectEvery: 2, maskEvery: 4, maxParticles: 80 },
 ];
 let level = 0, lowFpsCount = 0, warmup = 3;   // 3 detik pertama diabaikan (model & kamera baru panas)
+let workSum = 0, workN = 0;                    // total waktu kerja step() selama 1 detik terakhir
 function applyLevel(i) {
   level = i;
   const L = LEVELS[i];
@@ -535,8 +609,12 @@ function applyLevel(i) {
 function autoQuality(fps) {
   if (document.hidden) return;
   if (warmup > 0) { warmup--; return; }
-  if (fps < 20 && level < LEVELS.length - 1) {
-    if (++lowFpsCount >= 2) { applyLevel(level + 1); lowFpsCount = 0; }   // 2 detik berturut lambat
+  const avgMs = workN ? workSum / workN : 0;
+  workSum = 0; workN = 0;
+  window.hfxWorkMs = Math.round(avgMs);   // untuk cek di console: hfxWorkMs
+  // > 45 ms per frame = tidak sanggup ~22 fps. Turunkan kalau 2 detik berturut-turut begitu.
+  if (avgMs > 45 && level < LEVELS.length - 1) {
+    if (++lowFpsCount >= 2) { applyLevel(level + 1); lowFpsCount = 0; }
   } else lowFpsCount = 0;
 }
 const EFFECT_NAMES = { rain: "🌧️ Hujan + Petir", heart: "💗 Flying Love", disco: "🪩 Disko + Laser" };
@@ -574,6 +652,7 @@ function step(nowMs) {
   requestAnimationFrame(step);
   if (video.readyState < 2 || nowMs - lastStep < 1000 / FPS - 2) return;
   lastStep = nowMs;
+  const t0 = performance.now();
   const now = nowMs / 1000;
   const w = out.width, h = out.height, S = w / 640;
 
@@ -587,16 +666,29 @@ function step(nowMs) {
   const fresh = !lastRes || frameNo % Q.detectEvery === 0;
   if (fresh) {
     const ts = Math.max(lastTs + 1, Math.round(nowMs)); lastTs = ts;
-    lastRes = hands.detectForVideo(video, ts);
+    prevRes = lastRes; prevResT = lastResT;
+    lastRes = hands.detectForVideo(video, ts); lastResT = nowMs;
   }
   const res = lastRes;
+  let landmarks = res.landmarks || [];
+  // frame tanpa deteksi: tebak posisi tangan = posisi terakhir + gerak per waktu
+  if (!fresh && prevRes && prevRes.landmarks && prevRes.landmarks.length === landmarks.length && lastResT > prevResT) {
+    const k = Math.min(1, (nowMs - lastResT) / (lastResT - prevResT));
+    landmarks = landmarks.map((lm, i) => {
+      const pv = prevRes.landmarks[i];
+      if (Math.abs(lm[0].x - pv[0].x) > 0.15 || Math.abs(lm[0].y - pv[0].y) > 0.15) return lm;  // tangan tertukar
+      return lm.map((p, j) => ({ x: p.x + (p.x - pv[j].x) * k, y: p.y + (p.y - pv[j].y) * k }));
+    });
+  }
 
   const counts = { rain: 0, heart: 0, disco: 0 };
   const heartPts = [], handInfo = [];
 
-  if (res.landmarks && res.landmarks.length) {
-    // x dibalik karena tampilan dicerminkan
-    const handList = res.landmarks.map((lm) => lm.map((p) => ({ x: 1 - p.x, y: p.y })));
+  if (landmarks.length) {
+    // x dibalik karena tampilan dicerminkan. Titik diubah ke PIKSEL (bukan 0..1):
+    // di layar HP yang tegak, satuan 0..1 membuat jarak mendatar "melar" sehingga
+    // arah jari salah terbaca (penyebab jempol bawah tidak terdeteksi di HP).
+    const handList = landmarks.map((lm) => lm.map((p) => ({ x: (1 - p.x) * w, y: p.y * h })));
     const center = twoHandHeart(handList);
 
     handList.forEach((lm, i) => {
@@ -607,7 +699,7 @@ function step(nowMs) {
       if (center) { counts.heart++; gesture = "Love 2 tangan"; }
       else if (isFingerHeart(lm, up)) {
         counts.heart++;
-        heartPts.push([(lm[4].x + lm[8].x) / 2 * w, (lm[4].y + lm[8].y) / 2 * h]);
+        heartPts.push([(lm[4].x + lm[8].x) / 2, (lm[4].y + lm[8].y) / 2]);
         gesture = "Love";
       } else if (isThumbDown(lm, up)) { counts.rain++; gesture = "Jempol bawah"; }
       else if (isRock(lm, up)) { counts.disco++; gesture = "Metal"; }
@@ -617,7 +709,7 @@ function step(nowMs) {
       handInfo.push(`${side}: ${gesture || (n === 0 ? "kepal" : n + " jari")}`);
     });
 
-    if (center) heartPts.push([center.x * w, center.y * h]);
+    if (center) heartPts.push([center.x, center.y]);
   }
 
   // gestur harus terbaca beberapa kali deteksi sebelum efek muncul.
@@ -645,7 +737,7 @@ function step(nowMs) {
   // segmentasi badan hanya dihitung saat disko aktif (supaya ringan)
   // (di HP masker badan tidak dihitung tiap frame, cukup tiap Q.maskEvery frame)
   let mask = null;
-  if (now - lastSeen.disco < HOLD_TIME || disco.intensity > 0.05) {
+  if (USE_MASK && (now - lastSeen.disco < HOLD_TIME || disco.intensity > 0.05)) {
     if (!lastMask || frameNo % Q.maskEvery === 0) {
       try { lastMask = buildMask(now); } catch (e) { console.warn(e); }
     }
@@ -679,6 +771,7 @@ function step(nowMs) {
   }
   ui.status.textContent = `${lastFps} fps · ${handInfo.length} tangan (${detected}) · ${IS_MOBILE ? "mode HP" : "mode laptop"}` +
     ` · kualitas ${LEVELS.length - level}/${LEVELS.length} · ${USE_GPU ? "GPU" : "CPU"}`;
+  workSum += performance.now() - t0; workN++;
 }
 
 // ------------------------------------------------------------- tombol ---

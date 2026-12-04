@@ -80,7 +80,7 @@ SKELETON_COLOR = (0, 255, 220)   # warna rangka tangan (BGR)
 - **Online:** https://ahmadghazalielfaruqihsb.github.io/hand-tracking-filter/. Diperbarui otomatis setiap ada push ke `main` (lihat [`.github/workflows/pages.yml`](.github/workflows/pages.yml)).
 - **Offline/lokal:** `python web/jalankan.py`. Efeknya dibuka di jendela Edge/Chrome, dan gestur yang aktif tampil di terminal.
 
-- **Mode HP otomatis:** di HP, gambar diperkecil, deteksi tangan tiap 2 frame, dan partikel dikurangi supaya tidak lag. Kalau fps masih di bawah 20, kualitas diturunkan lagi bertahap. Paksa mode dengan `?hp=1` (mode HP) atau `?hp=0` (mode laptop), atau pakai `?cpu=1` kalau tangan tidak terdeteksi dengan GPU.
+- **Mode HP otomatis:** di HP, gambar maksimal 640 px, partikel dikurangi, dan efek disko memakai versi ringan (tanpa siluet badan). Kalau HP masih keberatan (lebih dari 45 ms per frame), deteksi tangan dijalankan tiap 2 frame dan posisi tangan di antaranya ditebak dari arah geraknya. Paksa mode dengan `?hp=1` (mode HP) atau `?hp=0` (mode laptop), `?mask=1` untuk siluet badan di HP, atau `?cpu=1` kalau tangan tidak terdeteksi dengan GPU.
 
 Versi ini memakai MediaPipe Tasks Vision (WebAssembly). Kamera hanya diproses di browser kamu, tidak ada video yang dikirim ke server.
 
